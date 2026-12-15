@@ -56,11 +56,11 @@
     "hooks": [
       {
         "event": "terminal.send",
-        "onError": "deny"
+        "onError": "pass"
       },
       {
         "event": "agent.prompt.before",
-        "onError": "deny"
+        "onError": "pass"
       },
       {
         "event": "agent.tool.before",

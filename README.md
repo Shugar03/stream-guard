@@ -72,10 +72,11 @@ The redactor recognizes:
 
 ## Decisions
 
-- **`onError`**: `deny` for `terminal.send` and `agent.prompt.before` — a crashed or timed-out guard
-  must not silently pass unredacted text. `pass` for `agent.tool.before` — it is defense in depth,
-  scoped to EN VIVO plus path/command heuristics; failing closed there would block every agent tool
-  call on a hiccup. The person can disable the plugin, which removes all three hooks.
+- **`onError` is `pass` on all three hooks**: if the worker hangs, fails to start or is reloaded by
+  an update, the text continues unredacted instead of denying every `terminal.send`, agent prompt
+  and tool call. A broken guard must not take down the whole fleet's orchestration. Redaction still
+  happens on the normal path; the guard's own refusals are explicit `deny` decisions, which
+  `onError` does not change.
 - **Panic keeps EN VIVO on**: the guard stays redacted and watching after a leak; only turning it
   off restores the workspace. A second panic within 10 s does not repeat the notification.
 - **Restore is conservative**: a rename is restored only while the name is still `🔒 bloqueado`,
@@ -95,6 +96,9 @@ The redactor recognizes:
   of each.
 - The dictionary covers literal values from configured `.env` files of local workspaces only; a
   secret on an SSH host or in another format is only caught by the shape patterns.
+- **`agent.tool.before` is enforced by Claude Code only**: with other agents the hook still runs
+  and reports the call, but its result is ignored (per the agent SDK), so the `.env`/environment
+  refusal is advisory there. It also covers local terminals only, not SSH or WSL sessions.
 - Patterns are heuristics: a secret with an unexpected shape and not listed in a `.env` is not
   recognized. Conversely, a message that quotes a matching shape is redacted (fail-safe).
 - Hiding a project is view-only: its workspaces, terminals and agents keep running.
