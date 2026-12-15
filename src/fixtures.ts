@@ -1,0 +1,38 @@
+// A GuardStatus the panel and its check scenarios draw, so fixtures stay in one place.
+import type { GuardStatus } from './protocol'
+
+export function guardStatus(overrides: Partial<GuardStatus> = {}): GuardStatus {
+  return {
+    state: 'live',
+    enabled: true,
+    watcherEnabled: true,
+    dictionarySize: 3,
+    dictionaryFiles: ['/work/app/.env'],
+    redactions: 2,
+    redactionsTotal: 7,
+    incidents: 1,
+    lastIncident: {
+      at: 1_700_000_000_000,
+      kinds: ['aws-access-key-id'],
+      workspaceId: 'ws-1',
+      workspaceName: 'app',
+      terminalId: 'term-1',
+      terminalTitle: 'zsh',
+      actions: ['notificación', 'status ⛔ FUGA', 'workspace renombrado'],
+      source: 'watcher'
+    },
+    recent: [
+      { kinds: ['aws-access-key-id'], surface: 'terminal', terminalId: 'term-1', terminalTitle: 'zsh', at: 1_700_000_000_000 },
+      { kinds: ['dictionary'], surface: 'prompt', terminalId: 'term-2', terminalTitle: 'claude', at: 1_699_999_000_000 }
+    ],
+    patterns: [
+      { kind: 'aws-access-key-id', label: 'AWS access key id (AKIA…)' },
+      { kind: 'dictionary', label: 'Literales de tus .env' }
+    ],
+    locked: [{ workspaceId: 'ws-1', original: 'app' }],
+    hidden: [{ projectId: 'project-1', hostId: 'local' }],
+    settings: { dictionaryFiles: '.env,.env.local', watcherEnabled: true, panicCommandConfigured: false },
+    limits: { maxTerminals: 5, maxLines: 200, tickMs: 1_500, dictionaryTtlMs: 60_000 },
+    ...overrides
+  }
+}

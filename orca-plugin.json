@@ -1,0 +1,110 @@
+{
+  "manifestVersion": 2,
+  "id": "stream-guard",
+  "name": "Stream Guard",
+  "version": "0.1.0",
+  "description": "EN VIVO mode for Orca: redacts secrets before they reach a terminal or an agent, watches terminal output, and locks the app down on a leak.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "stream-guard",
+        "title": "Stream Guard",
+        "icon": "terminal",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "onair",
+        "text": "○ apagado",
+        "tone": "neutral",
+        "tooltip": "Stream Guard: apagado — el atajo lo pone EN VIVO",
+        "command": "toggle"
+      }
+    ],
+    "commands": [
+      {
+        "id": "toggle",
+        "title": "Stream Guard: alternar EN VIVO"
+      },
+      {
+        "id": "panic",
+        "title": "Stream Guard: pánico (bloquear la app)"
+      },
+      {
+        "id": "scan",
+        "title": "Stream Guard: revisar las terminales ahora"
+      },
+      {
+        "id": "status",
+        "title": "Stream Guard: mostrar el estado"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "toggle",
+        "key": "Mod+Shift+U"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "terminal.send",
+        "onError": "deny"
+      },
+      {
+        "event": "agent.prompt.before",
+        "onError": "deny"
+      },
+      {
+        "event": "agent.tool.before",
+        "onError": "pass"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "dictionaryFiles",
+        "title": "Archivos de diccionario",
+        "description": "Archivos .env, relativos a cada workspace, cuyos valores se redactan literalmente. Separados por comas. Nunca se muestran sus valores.",
+        "type": "string",
+        "default": ".env,.env.local",
+        "placeholder": ".env,.env.local"
+      },
+      {
+        "key": "watcherEnabled",
+        "title": "Vigilar la salida de las terminales",
+        "description": "Mientras EN VIVO está encendido, revisa las últimas líneas de las terminales del workspace enfocado y bloquea la app si aparece un secreto.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "panicCommand",
+        "title": "Comando de pánico",
+        "description": "Comando de shell que se ejecuta cuando stream-guard detecta una fuga. Vacío: no se ejecuta nada. Se ejecuta con tu usuario; úsalo solo si sabes lo que hace.",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "terminal:read" },
+    { "kind": "terminal:send" },
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "agent:read" }
+  ]
+}
