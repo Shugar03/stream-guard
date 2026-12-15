@@ -7,6 +7,8 @@
 //              renames the focused workspace to a clean, configurable label.
 //   panic      notifies, paints the status bar red for 10 s, hides the project, locks the workspace
 //              name and runs the configured panic command. It never turns EN VIVO off.
+//   obs        optional and off by default: with it on, EN VIVO connects to OBS over obs-websocket
+//              and a leak switches to the safe scene and pauses the recording, best-effort.
 //
 // Hooks run on Orca's 2 s budget, so they never touch the disk: the dictionary lives in memory and
 // is refreshed on a timer. A panic is idempotent because every change it makes is snapshotted in
@@ -18,6 +20,7 @@ import type { JsonValue } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
 
 import { EMPTY_DICTIONARY, parseDictionaryFiles, readDictionary, type Dictionary } from './dictionary'
+import { ObsClient, parseObsConfig, planForLive, planForOff, planForPanic, type ObsConfig, type ObsSnapshot, type ObsSocketFactory } from './obs'
 import { describePatterns, redact } from './secrets'
 import { freshLines } from './tail'
 import { inspectToolCall } from './tools'
@@ -25,6 +28,7 @@ import type {
   GuardState,
   GuardStatus,
   Incident,
+  ObsStatus,
   RecentRedaction,
   RedactionSurface,
   ScanResult,
@@ -73,6 +77,8 @@ type Settings = {
   panicCommand: string
   cleanLayout: boolean
   cleanLayoutName: string
+  /** The optional OBS bridge: no socket is opened while `obs.enabled` is false. */
+  obs: ObsConfig
 }
 
 type WorkspaceRow = {
@@ -109,7 +115,8 @@ function emptySettings(): Settings {
     watcherEnabled: true,
     panicCommand: '',
     cleanLayout: true,
-    cleanLayoutName: DEFAULT_CLEAN_NAME
+    cleanLayoutName: DEFAULT_CLEAN_NAME,
+    obs: parseObsConfig({})
   }
 }
 
@@ -186,6 +193,17 @@ function reviveState(value: JsonValue | null): Persisted {
 /** Timers a stopped worker must not leave behind; `deactivate` runs them. */
 let shutdown: (() => void) | null = null
 
+/**
+ * Test seam: `orca plugin test` drives OBS through a fake socket, so the whole wiring — connect on
+ * EN VIVO, safe scene on a leak, resume on apagar — is covered without a running OBS. Nothing in the
+ * app sets it; production always opens a real `WebSocket`.
+ */
+let obsFactory: ObsSocketFactory | null = null
+
+export function setObsSocketFactory(factory: ObsSocketFactory | null): void {
+  obsFactory = factory
+}
+
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let state: Persisted = structuredClone(DEFAULT_STATE)
   let settings: Settings = emptySettings()
@@ -202,7 +220,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     leakTimer: null as ReturnType<typeof setTimeout> | null,
     persistTimer: null as ReturnType<typeof setTimeout> | null,
     seen: new Map<string, string[]>(),
-    agents: new Map<string, string>()
+    agents: new Map<string, string>(),
+    /** The optional OBS bridge, alive only while EN VIVO is on and OBS is enabled. */
+    obs: null as ObsClient | null,
+    obsSnapshot: null as ObsSnapshot | null,
+    /** True while the guard is the one holding OBS recording paused. */
+    obsPaused: false
   }
 
   function log(message: string): void {
@@ -239,8 +262,20 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         watcherEnabled: settings.watcherEnabled,
         panicCommandConfigured: settings.panicCommand.length > 0,
         cleanLayout: settings.cleanLayout,
-        cleanLayoutName: settings.cleanLayoutName
+        cleanLayoutName: settings.cleanLayoutName,
+        obs: {
+          enabled: settings.obs.enabled,
+          host: settings.obs.host,
+          port: settings.obs.port,
+          passwordSet: settings.obs.password.length > 0,
+          streamDelaySec: settings.obs.streamDelaySec,
+          liveScene: settings.obs.liveScene,
+          safeScene: settings.obs.safeScene,
+          pauseRecordingOnPanic: settings.obs.pauseRecordingOnPanic,
+          leavePausedOnOff: settings.obs.leavePausedOnOff
+        }
       },
+      obs: obsStatus(),
       limits: {
         maxTerminals: MAX_TERMINALS,
         maxLines: MAX_LINES,
@@ -294,7 +329,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       watcherEnabled: asBoolean(raw.watcherEnabled, true),
       panicCommand: asString(raw.panicCommand, ''),
       cleanLayout: asBoolean(raw.cleanLayout, true),
-      cleanLayoutName: asString(raw.cleanLayoutName, DEFAULT_CLEAN_NAME)
+      cleanLayoutName: asString(raw.cleanLayoutName, DEFAULT_CLEAN_NAME),
+      obs: parseObsConfig(raw)
     }
   }
 
@@ -522,6 +558,115 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   /**
+   * What the panel shows about OBS: the live client's snapshot while it exists, the last one it
+   * left behind once it is gone, and `disabled` whenever the person has OBS off in settings.
+   */
+  function obsStatus(): ObsStatus {
+    const config = settings.obs
+    const snapshot = session.obs?.status ?? session.obsSnapshot
+    return {
+      enabled: config.enabled,
+      state: config.enabled ? (snapshot?.state ?? 'disconnected') : 'disabled',
+      host: config.host,
+      port: config.port,
+      streamDelaySec: config.streamDelaySec,
+      scene: snapshot?.scene ?? null,
+      recordingPaused: snapshot?.recordingPaused ?? false,
+      lastAction: snapshot?.lastAction ?? null,
+      lastActionAt: snapshot?.lastActionAt ?? null,
+      error: snapshot?.error ?? null
+    }
+  }
+
+  /** Drops the current OBS client without the EN VIVO-off tidy-up, for a reconfigure or a restart. */
+  async function dropObs(): Promise<void> {
+    const client = session.obs
+    session.obs = null
+    if (!client) return
+    await client.close()
+    session.obsSnapshot = client.status
+  }
+
+  /**
+   * EN VIVO on: connect when OBS is enabled and, if a clean scene is configured, switch to it.
+   * Best-effort by design: it runs in the background, so a stopped OBS never delays or fails
+   * EN VIVO. The panel shows `error` and the guard keeps working.
+   */
+  async function obsConnect(): Promise<void> {
+    const config = settings.obs
+    if (!config.enabled) {
+      await obsDisconnect()
+      postStatus()
+      return
+    }
+    await dropObs()
+    const client = new ObsClient(config, {
+      log: (message) => log(message),
+      ...(obsFactory ? { factory: obsFactory } : {}),
+      onChange: () => {
+        if (session.obs !== client) return
+        session.obsSnapshot = client.status
+        postStatus()
+      }
+    })
+    session.obs = client
+    postStatus()
+    const connected = await client.connect()
+    // EN VIVO may have turned off while the socket was opening.
+    if (session.obs !== client) return
+    session.obsSnapshot = client.status
+    if (!connected) {
+      log(`OBS sin conexión en ${config.host}:${config.port}`)
+      postStatus()
+      return
+    }
+    log(`OBS conectado en ${config.host}:${config.port}`)
+    const labels = await client.act(planForLive(config))
+    if (labels.length > 0) log(`OBS: ${labels.join(', ')}`)
+    if (session.obs !== client) return
+    session.obsSnapshot = client.status
+    postStatus()
+  }
+
+  /**
+   * A leak: switch to the safe scene and pause the recording, best-effort, and only over a
+   * connection that is already up — a panic never spends its time dialing OBS.
+   */
+  async function obsPanic(): Promise<string[]> {
+    const client = session.obs
+    if (!settings.obs.enabled || !client || client.status.state !== 'connected') return []
+    const steps = planForPanic(settings.obs)
+    if (steps.length === 0) return []
+    const labels = await client.act(steps)
+    if (labels.includes('grabación en pausa')) session.obsPaused = true
+    if (session.obs === client) session.obsSnapshot = client.status
+    postStatus()
+    return labels.map((label) => `OBS: ${label}`)
+  }
+
+  /** EN VIVO off: resume what the guard paused (unless the person asked to keep it) and disconnect. */
+  async function obsDisconnect(): Promise<void> {
+    const client = session.obs
+    session.obs = null
+    if (!client) {
+      if (session.obsSnapshot) session.obsSnapshot = { ...session.obsSnapshot, state: 'disconnected' }
+      return
+    }
+    if (session.obsPaused) {
+      const steps = planForOff(settings.obs, true)
+      if (steps.length > 0) {
+        const labels = await client.act(steps)
+        if (labels.length > 0) log(`OBS: ${labels.join(', ')}`)
+      } else {
+        log('OBS: la grabación queda en pausa por ajuste')
+      }
+      session.obsPaused = false
+    }
+    await client.close()
+    session.obsSnapshot = client.status
+  }
+
+  /**
    * The panic. Each step is independent: a missing capability or a vanished workspace logs and the
    * rest still run, because stopping a leak matters more than doing it perfectly.
    */
@@ -553,6 +698,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       postStatus()
     }, LEAK_BANNER_MS)
     session.leakTimer.unref?.()
+
+    // OBS first: hiding the leak on the program output matters more than tidying the app.
+    if (input.apply !== false) {
+      for (const label of await obsPanic()) actions.push(label)
+    }
 
     if (input.apply !== false && input.workspaceId) {
       const workspaces = await listWorkspaces()
@@ -822,8 +972,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         if (settings.watcherEnabled) startWatcher()
         await reapply()
         await applyCleanLayout()
+        // Background on purpose: EN VIVO never waits for OBS, and never fails because of it.
+        void obsConnect()
       } else {
         stopWatcher()
+        await obsDisconnect()
         await restore()
         session.leakUntil = 0
       }
@@ -946,7 +1099,22 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (session.leakTimer) clearTimeout(session.leakTimer)
     session.persistTimer = null
     session.leakTimer = null
+    // `close` does its work synchronously: the socket and its timers go even on a quick stop.
+    void session.obs?.close()
+    session.obs = null
   }
+
+  /** Settings that change how the guard talks to OBS: each one reconnects while EN VIVO is on. */
+  const OBS_SETTING_KEYS = new Set([
+    'obsEnabled',
+    'obsHost',
+    'obsPort',
+    'obsPassword',
+    'obsLiveScene',
+    'obsSafeScene',
+    'obsPauseRecordingOnPanic',
+    'obsLeavePausedOnOff'
+  ])
 
   orca.settings.onDidChange((change) => {
     void (async () => {
@@ -956,6 +1124,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         if (settings.watcherEnabled) startWatcher()
         else stopWatcher()
       }
+      if (OBS_SETTING_KEYS.has(change.key) && state.enabled) await obsConnect()
       await refreshStatusBar()
       postStatus()
     })()
@@ -969,6 +1138,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         await refreshDictionary()
         if (settings.watcherEnabled) startWatcher()
         await reapply()
+        void obsConnect()
       }
       await refreshStatusBar()
       postStatus()

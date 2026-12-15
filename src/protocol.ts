@@ -32,6 +32,25 @@ export type GuardState = 'live' | 'off' | 'leak'
 
 export type PatternInfo = { kind: string; label: string }
 
+/** The optional OBS bridge, as the panel shows it. Never carries the password. */
+export type ObsStatus = {
+  /** False until the person turns OBS on in settings: no socket is opened while it is off. */
+  enabled: boolean
+  state: 'disabled' | 'disconnected' | 'connecting' | 'connected' | 'error'
+  host: string
+  port: number
+  /** OBS's own stream delay, informational: obs-websocket cannot read or set it. */
+  streamDelaySec: number
+  /** The scene the guard last switched to, if any. */
+  scene: string | null
+  /** True while the guard holds recording paused. */
+  recordingPaused: boolean
+  lastAction: string | null
+  lastActionAt: number | null
+  /** Why the bridge is not connected. Never carries the password. */
+  error: string | null
+}
+
 export type GuardStatus = {
   state: GuardState
   enabled: boolean
@@ -60,7 +79,20 @@ export type GuardStatus = {
     panicCommandConfigured: boolean
     cleanLayout: boolean
     cleanLayoutName: string
+    obs: {
+      enabled: boolean
+      host: string
+      port: number
+      passwordSet: boolean
+      streamDelaySec: number
+      liveScene: string
+      safeScene: string
+      pauseRecordingOnPanic: boolean
+      leavePausedOnOff: boolean
+    }
   }
+  /** State of the optional OBS Studio bridge. */
+  obs: ObsStatus
   /** The plugin's own limits, so the panel never has to hard-code them. */
   limits: {
     maxTerminals: number

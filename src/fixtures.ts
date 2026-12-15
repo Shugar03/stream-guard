@@ -40,7 +40,30 @@ export function guardStatus(overrides: Partial<GuardStatus> = {}): GuardStatus {
       watcherEnabled: true,
       panicCommandConfigured: false,
       cleanLayout: true,
-      cleanLayoutName: '▶ stream'
+      cleanLayoutName: '▶ stream',
+      obs: {
+        enabled: true,
+        host: '127.0.0.1',
+        port: 4455,
+        passwordSet: true,
+        streamDelaySec: 8,
+        liveScene: 'Cámara',
+        safeScene: 'Volvemos',
+        pauseRecordingOnPanic: true,
+        leavePausedOnOff: false
+      }
+    },
+    obs: {
+      enabled: true,
+      state: 'connected',
+      host: '127.0.0.1',
+      port: 4455,
+      streamDelaySec: 8,
+      scene: 'Volvemos',
+      recordingPaused: true,
+      lastAction: 'escena segura «Volvemos»',
+      lastActionAt: 1_700_000_000_000,
+      error: null
     },
     limits: { maxTerminals: 5, maxLines: 200, tickMs: 1_500, dictionaryTtlMs: 60_000 },
     ...overrides

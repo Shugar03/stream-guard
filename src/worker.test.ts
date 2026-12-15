@@ -460,3 +460,331 @@ test('the self-test proves detection without touching the workspace when asked',
   assert.equal(host.callsOf('project.setHidden').length, 0)
   await worker.deactivate()
 })
+
+// ---- OBS (obs-websocket 5.x) ---------------------------------------------------------------
+
+/** A fake obs-websocket connection: the worker talks to it instead of a real OBS. */
+class FakeObsSocket {
+  readonly sent: string[] = []
+  closed = false
+  onopen: (() => void) | null = null
+  onmessage: ((event: { data: unknown }) => void) | null = null
+  onerror: ((error: unknown) => void) | null = null
+  onclose: (() => void) | null = null
+  /** How many of the worker's requests already got an answer. */
+  answered = 0
+
+  constructor(readonly url: string) {}
+
+  send(payload: string): void {
+    this.sent.push(payload)
+  }
+
+  close(): void {
+    this.closed = true
+    this.onclose?.()
+  }
+
+  receive(message: Record<string, unknown>): void {
+    this.onmessage?.({ data: JSON.stringify(message) })
+  }
+
+  /** Every op 6 (request) the worker sent, in order. */
+  requests(): Record<string, unknown>[] {
+    return this.sent
+      .map((raw) => JSON.parse(raw) as { op: number; d?: Record<string, unknown> })
+      .filter((message) => message.op === 6)
+      .map((message) => message.d ?? {})
+  }
+
+  requestTypes(): string[] {
+    return this.requests().map((data) => String(data.requestType))
+  }
+
+  /** Answers the oldest unanswered request, as OBS would. */
+  answerNext(result = true): boolean {
+    const requests = this.requests()
+    const data = requests[this.answered]
+    if (!data) return false
+    this.answered += 1
+    this.receive({
+      op: 7,
+      d: {
+        requestType: data.requestType,
+        requestId: data.requestId,
+        requestStatus: result
+          ? { result: true, code: 100 }
+          : { result: false, code: 500, comment: 'Recording is not active' }
+      }
+    })
+    return true
+  }
+}
+
+/** Answers whatever the worker sent until `requestType` arrives, then answers that one too. */
+async function answerUpTo(socket: FakeObsSocket, requestType: string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const next = socket.requests()[socket.answered]
+    if (next && next.requestType === requestType) {
+      socket.answerNext(true)
+      return
+    }
+    if (next) {
+      socket.answerNext(true)
+      continue
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  throw new Error(`timed out waiting for a ${requestType} request`)
+}
+
+/** Polls until `done` holds: the OBS bridge is asynchronous on purpose. */
+async function waitFor<T>(read: () => T, done: (value: T) => boolean, label: string): Promise<T> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const value = await read()
+    if (done(value)) return value
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  throw new Error(`timed out waiting for ${label}`)
+}
+
+const OBS_HELLO = {
+  op: 0,
+  d: {
+    obsWebSocketVersion: '5.4.2',
+    rpcVersion: 1,
+    authentication: { challenge: 'c-1', salt: 's-1' }
+  }
+}
+
+test('OBS is off by default: EN VIVO opens no socket and says so in the panel', async () => {
+  const host = mockHost({ settings: { cleanLayout: false, watcherEnabled: false } })
+  host.respond('workspace.readContext', cleanContext)
+  host.respond('workspace.list', cleanWorkspaces())
+  host.respond('project.list', cleanProjects())
+  const worker = await mountWorker(main, { host })
+  const status = await worker.request('guard.toggle', { enabled: true })
+
+  assert.equal(status.obs.enabled, false)
+  assert.equal(status.obs.state, 'disabled')
+  assert.equal(status.obs.lastAction, null)
+  assert.equal(status.obs.error, null)
+  assert.equal(status.settings.obs.host, '127.0.0.1')
+  assert.equal(status.settings.obs.port, 4455)
+  assert.equal(status.settings.obs.passwordSet, false)
+  assert.equal(status.settings.obs.streamDelaySec, 0)
+  assert.equal(
+    worker.logs.some((line) => line.includes('OBS')),
+    false
+  )
+  await worker.deactivate()
+})
+
+test('an OBS that is not listening never fails EN VIVO, and the panel shows the error', async () => {
+  const password = 'synthetic-obs-password-7f3a'
+  const host = mockHost({
+    settings: {
+      cleanLayout: false,
+      watcherEnabled: false,
+      obsEnabled: true,
+      obsHost: '127.0.0.1',
+      obsPort: 9,
+      obsPassword: password
+    }
+  })
+  host.respond('workspace.readContext', context)
+  host.respond('workspace.list', { workspaces: [workspaceRow()], truncated: false })
+  const worker = await mountWorker(main, { host })
+
+  const started = Date.now()
+  const on = await worker.request('guard.toggle', { enabled: true })
+  // Best-effort and asynchronous: EN VIVO resolves without waiting for OBS.
+  assert.ok(Date.now() - started < 2_000)
+  assert.equal(on.enabled, true)
+  assert.equal(on.obs.enabled, true)
+
+  const settled = await waitFor(
+    () => worker.request('guard.status'),
+    (status) => status.obs.state !== 'connecting',
+    'the refused connection'
+  )
+  assert.equal(settled.state, 'live')
+  assert.equal(settled.obs.state, 'error')
+  assert.equal(typeof settled.obs.error, 'string')
+  assert.equal(settled.obs.error?.includes(password), false)
+
+  // A panic over a down bridge still does the rest of its job, and invents no OBS action.
+  const answer = String(await worker.command('panic'))
+  assert.equal(answer.includes('OBS'), false)
+  const afterPanic = await worker.request('guard.status')
+  assert.equal(afterPanic.lastIncident?.actions.some((action) => action.startsWith('OBS')), false)
+
+  assert.equal(worker.logs.join('\n').includes(password), false)
+  assert.equal(JSON.stringify(worker.posts).includes(password), false)
+  assert.equal(JSON.stringify(host.data().storage).includes(password), false)
+  await worker.deactivate()
+})
+
+test('with OBS on: clean scene on EN VIVO, safe scene and pause on a leak, resume and disconnect on apagar', async () => {
+  const sockets: FakeObsSocket[] = []
+  main.setObsSocketFactory((url) => {
+    const socket = new FakeObsSocket(url)
+    sockets.push(socket)
+    return socket
+  })
+  const password = 'synthetic-obs-password-9d2c'
+  try {
+    const host = mockHost({
+      settings: {
+        cleanLayout: false,
+        watcherEnabled: true,
+        obsEnabled: true,
+        obsHost: '127.0.0.1',
+        obsPort: 4_455,
+        obsPassword: password,
+        obsLiveScene: 'Cámara',
+        obsSafeScene: 'Volvemos',
+        obsPauseRecordingOnPanic: true,
+        obsStreamDelaySec: 8
+      }
+    })
+    host.respond('workspace.readContext', context)
+    host.respond('workspace.list', { workspaces: [workspaceRow()], truncated: false })
+    host.respond('project.list', {
+      projects: [
+        { id: 'project-1', name: 'app', kind: 'git', hostId: 'local', path: '/work/app', hidden: false }
+      ],
+      truncated: false
+    })
+    host.respond('terminal.read', {
+      lines: ['$ export KEY=AKIAIOSFODNN7EXAMPLE'],
+      truncated: false
+    })
+
+    const worker = await mountWorker(main, { host })
+    await worker.request('guard.toggle', { enabled: true })
+
+    const socket = await waitFor(
+      () => sockets.at(0) ?? null,
+      (value) => value !== null,
+      'the OBS socket'
+    )
+    assert.equal(socket.url, 'ws://127.0.0.1:4455')
+    socket.receive(OBS_HELLO)
+    const identify = JSON.parse(socket.sent.at(0) ?? '{}') as { op: number; d: Record<string, unknown> }
+    assert.equal(identify.op, 1)
+    assert.equal(typeof identify.d.authentication, 'string')
+    assert.equal(socket.sent.join('\n').includes(password), false)
+
+    socket.receive({ op: 2, d: { negotiatedRpcVersion: 1 } })
+    await answerUpTo(socket, 'SetCurrentProgramScene')
+    assert.deepEqual(socket.requests().at(-1)?.requestData, { sceneName: 'Cámara' })
+
+    const connected = await waitFor(
+      () => worker.request('guard.status'),
+      (status) => status.obs.lastAction !== null,
+      'the clean scene in the panel'
+    )
+    assert.equal(connected.obs.state, 'connected')
+    assert.equal(connected.obs.scene, 'Cámara')
+    assert.equal(connected.obs.lastAction, 'escena EN VIVO «Cámara»')
+    assert.equal(connected.obs.streamDelaySec, 8)
+
+    // The leak: the safe scene goes up first, then the recording is paused.
+    const scanning = worker.request('guard.scan')
+    await answerUpTo(socket, 'SetCurrentProgramScene')
+    assert.deepEqual(
+      socket
+        .requests()
+        .filter((request) => request.requestType === 'SetCurrentProgramScene')
+        .at(-1)?.requestData,
+      { sceneName: 'Volvemos' }
+    )
+    await answerUpTo(socket, 'PauseRecord')
+    assert.deepEqual(await scanning, { terminals: 1, hits: 1 })
+
+    const frozen = await waitFor(
+      () => worker.request('guard.status'),
+      (status) => status.obs.recordingPaused,
+      'the paused recording in the panel'
+    )
+    assert.equal(frozen.state, 'leak')
+    assert.deepEqual(frozen.lastIncident?.actions.slice(0, 3), [
+      'notificación',
+      'status ⛔ FUGA',
+      'OBS: escena segura «Volvemos»'
+    ])
+    assert.equal(frozen.lastIncident?.actions.includes('OBS: grabación en pausa'), true)
+
+    // Apagar: the guard resumes what it paused and drops the socket.
+    const turningOff = worker.request('guard.toggle', { enabled: false })
+    await answerUpTo(socket, 'ResumeRecord')
+    await turningOff
+    assert.equal(socket.closed, true)
+    const off = await worker.request('guard.status')
+    assert.equal(off.obs.state, 'disconnected')
+    assert.equal(off.obs.recordingPaused, false)
+    assert.equal(worker.logs.join('\n').includes(password), false)
+    await worker.deactivate()
+  } finally {
+    main.setObsSocketFactory(null)
+  }
+})
+
+test('leavePausedOnOff keeps OBS paused instead of resuming it on apagar', async () => {
+  const sockets: FakeObsSocket[] = []
+  main.setObsSocketFactory((url) => {
+    const socket = new FakeObsSocket(url)
+    sockets.push(socket)
+    return socket
+  })
+  try {
+    const host = mockHost({
+      settings: {
+        cleanLayout: false,
+        watcherEnabled: false,
+        obsEnabled: true,
+        obsSafeScene: 'Volvemos',
+        obsPauseRecordingOnPanic: true,
+        obsLeavePausedOnOff: true
+      }
+    })
+    host.respond('workspace.readContext', context)
+    host.respond('workspace.list', { workspaces: [workspaceRow()], truncated: false })
+    const worker = await mountWorker(main, { host })
+    await worker.request('guard.toggle', { enabled: true })
+
+    const socket = await waitFor(
+      () => sockets.at(0) ?? null,
+      (value) => value !== null,
+      'the OBS socket'
+    )
+    socket.receive({ op: 0, d: { obsWebSocketVersion: '5.4.2', rpcVersion: 1 } })
+    socket.receive({ op: 2, d: { negotiatedRpcVersion: 1 } })
+    await waitFor(
+      () => worker.request('guard.status'),
+      (status) => status.obs.state === 'connected',
+      'the OBS connection'
+    )
+
+    const panicking = worker.command('panic')
+    await answerUpTo(socket, 'PauseRecord')
+    await panicking
+    await waitFor(
+      () => worker.request('guard.status'),
+      (status) => status.obs.recordingPaused,
+      'the paused recording'
+    )
+
+    await worker.request('guard.toggle', { enabled: false })
+    assert.equal(socket.requestTypes().includes('ResumeRecord'), false)
+    assert.equal(socket.closed, true)
+    assert.equal(
+      worker.logs.some((line) => line.includes('queda en pausa por ajuste')),
+      true
+    )
+    await worker.deactivate()
+  } finally {
+    main.setObsSocketFactory(null)
+  }
+})

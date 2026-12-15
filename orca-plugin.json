@@ -109,6 +109,73 @@
         "type": "string",
         "default": "▶ stream",
         "placeholder": "▶ stream"
+      },
+      {
+        "key": "obsEnabled",
+        "title": "Conectar con OBS (obs-websocket)",
+        "description": "Apagado por defecto: mientras esté apagado, stream-guard no abre ninguna conexión de red. Encendido, EN VIVO se conecta a OBS y una fuga cambia a la escena segura y pausa la grabación, si se puede.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "obsHost",
+        "title": "OBS: host",
+        "description": "Host de obs-websocket, casi siempre la misma máquina. Se usa solo si OBS está activado.",
+        "type": "string",
+        "default": "127.0.0.1",
+        "placeholder": "127.0.0.1"
+      },
+      {
+        "key": "obsPort",
+        "title": "OBS: puerto",
+        "description": "Puerto de obs-websocket 5.x. Está en OBS, Herramientas → WebSocket Server Settings. Por defecto 4455.",
+        "type": "number",
+        "default": 4455
+      },
+      {
+        "key": "obsPassword",
+        "title": "OBS: contraseña de obs-websocket",
+        "description": "La contraseña que muestra OBS en WebSocket Server Settings. Se guarda en los ajustes locales de Orca y nunca se escribe en logs ni se envía al panel.",
+        "type": "string",
+        "default": "",
+        "placeholder": "sin contraseña"
+      },
+      {
+        "key": "obsStreamDelaySec",
+        "title": "OBS: retardo de stream (informativo)",
+        "description": "Solo informativo: obs-websocket no puede leer ni cambiar el delay de OBS. Configurá el delay en OBS (Ajustes → Avanzado) y anotá acá los segundos para tenerlo a mano en el panel.",
+        "type": "number",
+        "default": 0
+      },
+      {
+        "key": "obsLiveScene",
+        "title": "OBS: escena limpia al poner EN VIVO",
+        "description": "Escena a la que cambia OBS al activar EN VIVO. Vacío: deja la escena que ya estaba. Si el nombre no existe, OBS rechaza el cambio y el panel lo muestra.",
+        "type": "string",
+        "default": "",
+        "placeholder": "sin cambiar de escena"
+      },
+      {
+        "key": "obsSafeScene",
+        "title": "OBS: escena segura al detectar una fuga",
+        "description": "Escena que tapa la pantalla cuando stream-guard detecta una fuga (por ejemplo un cartel de volvemos en un toque). Vacío: no cambia de escena.",
+        "type": "string",
+        "default": "",
+        "placeholder": "sin escena segura"
+      },
+      {
+        "key": "obsPauseRecordingOnPanic",
+        "title": "OBS: pausar la grabación en una fuga",
+        "description": "Mejor esfuerzo: pausa la grabación local para no quedarse con la fuga guardada. Si OBS no está grabando falla sin romper el pánico. obs-websocket no puede pausar el stream.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "obsLeavePausedOnOff",
+        "title": "OBS: dejar la grabación en pausa al apagar EN VIVO",
+        "description": "Apagado por defecto: al apagar EN VIVO stream-guard reanuda la grabación que él mismo pausó. Encendido: la deja en pausa para que la reanudes vos en OBS.",
+        "type": "boolean",
+        "default": false
       }
     ]
   },

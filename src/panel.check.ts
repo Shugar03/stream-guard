@@ -31,10 +31,38 @@ export default defineCheck({
       recent: [],
       locked: [],
       hidden: [],
-      layout: { renames: [], hidden: [] }
+      layout: { renames: [], hidden: [] },
+      obs: {
+        enabled: false,
+        state: 'disabled',
+        host: '127.0.0.1',
+        port: 4455,
+        streamDelaySec: 0,
+        scene: null,
+        recordingPaused: false,
+        lastAction: null,
+        lastActionAt: null,
+        error: null
+      }
     })
   ),
   'en-vivo': answered(guardStatus()),
+  'obs-caido': answered(
+    guardStatus({
+      obs: {
+        enabled: true,
+        state: 'error',
+        host: '127.0.0.1',
+        port: 4455,
+        streamDelaySec: 8,
+        scene: null,
+        recordingPaused: false,
+        lastAction: null,
+        lastActionAt: null,
+        error: 'OBS no respondió a tiempo'
+      }
+    })
+  ),
   fuga: answered(
     guardStatus({
       state: 'leak',

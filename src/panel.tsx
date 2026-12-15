@@ -41,6 +41,21 @@ function stateTone(value: GuardStatus): 'danger' | 'neutral' {
   return value.state === 'off' ? 'neutral' : 'danger'
 }
 
+function obsLabel(state: GuardStatus['obs']['state']): string {
+  if (state === 'connected') return 'conectado'
+  if (state === 'connecting') return 'conectando'
+  if (state === 'error') return 'error'
+  if (state === 'disconnected') return 'desconectado'
+  return 'desactivado'
+}
+
+function obsTone(state: GuardStatus['obs']['state']): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (state === 'connected') return 'success'
+  if (state === 'connecting') return 'warning'
+  if (state === 'error') return 'danger'
+  return 'neutral'
+}
+
 /** `1500` → `1.5`; `2000` → `2`. */
 function seconds(ms: number): string {
   return (ms / 1000).toFixed(1).replace(/\.0$/, '')
@@ -214,6 +229,50 @@ export default function Panel() {
             }
           ]}
         />
+      </Card>
+
+      <Card title="OBS">
+        {value.obs.enabled ? (
+          <Stack gap="xs">
+            <Row justify="between" align="center">
+              <Text size="xs">Conexión</Text>
+              <Badge tone={obsTone(value.obs.state)}>{obsLabel(value.obs.state)}</Badge>
+            </Row>
+            <Text muted size="xs">
+              {value.obs.host}:{value.obs.port} · obs-websocket 5.x
+              {value.settings.obs.passwordSet ? ' · con contraseña' : ' · sin contraseña'}
+            </Text>
+            <Text size="xs">
+              Última acción: {value.obs.lastAction ?? 'ninguna desde que arrancó EN VIVO'}
+            </Text>
+            {value.obs.scene === null ? null : (
+              <Text size="xs">Escena que puso stream-guard: {value.obs.scene}</Text>
+            )}
+            {value.obs.recordingPaused ? <Text size="xs">Grabación: en pausa por stream-guard</Text> : null}
+            {value.obs.error === null ? null : (
+              <Text size="xs">Motivo: {value.obs.error}</Text>
+            )}
+            <Text muted size="xs">
+              Retardo de stream: {value.obs.streamDelaySec} s. Es informativo: el delay se configura
+              en OBS y obs-websocket no lo lee ni lo cambia.
+            </Text>
+            <Text muted size="xs">
+              Mejor esfuerzo: si OBS no está abierto o rechaza un pedido, EN VIVO sigue andando y acá
+              se ve el motivo. Al apagar EN VIVO se desconecta y reanuda la grabación que él pausó
+              {value.settings.obs.leavePausedOnOff ? ' (salvo que dejes la pausa a propósito: está configurado así)' : ''}.
+            </Text>
+          </Stack>
+        ) : (
+          <Stack gap="xs">
+            <Text muted size="xs">
+              Desactivado en ajustes: stream-guard no abre ninguna conexión con OBS. Encendé «Conectar
+              con OBS» para que EN VIVO use la escena limpia y la escena segura.
+            </Text>
+            {value.obs.lastAction === null ? null : (
+              <Text muted size="xs">Última acción antes de apagarlo: {value.obs.lastAction}</Text>
+            )}
+          </Stack>
+        )}
       </Card>
 
       {live || value.layout.renames.length > 0 || value.layout.hidden.length > 0 ? (
