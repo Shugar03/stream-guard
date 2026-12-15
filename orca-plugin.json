@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "stream-guard",
   "name": "Stream Guard",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "EN VIVO mode for Orca: redacts secrets before they reach a terminal or an agent, watches terminal output, and locks the app down on a leak.",
   "engines": {
     "orca": ">=1.4.259"
@@ -98,7 +98,7 @@
       {
         "key": "cleanLayout",
         "title": "Layout limpio al poner EN VIVO",
-        "description": "Al activar EN VIVO, oculta del sidebar todos los proyectos excepto el del workspace enfocado y renombra ese workspace. Apagar EN VIVO restaura solo lo que stream-guard cambió.",
+        "description": "Al activar EN VIVO, oculta del sidebar todos los proyectos excepto el del workspace enfocado (o todos si el workspace enfocado no tiene proyecto, como uno de carpeta) y renombra ese workspace. Apagar EN VIVO restaura solo lo que stream-guard cambió.",
         "type": "boolean",
         "default": true
       },

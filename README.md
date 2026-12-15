@@ -3,8 +3,9 @@
 EN VIVO mode for Orca. While it is on, stream-guard:
 
 - **applies a clean layout when EN VIVO turns on**: hides every project except the focused
-  workspace's project and renames the focused workspace to `▶ stream` (configurable), before any
-  leak happens;
+  workspace's project (or every project when the focused workspace has no project, e.g. a folder
+  workspace) and renames the focused workspace to `▶ stream` (configurable), before any leak
+  happens;
 - **redacts secrets in hooks** before text reaches a terminal (`terminal.send`) or an agent prompt
   (`agent.prompt.before`), and **refuses** agent tool calls that would read a `.env` or print the
   environment (`agent.tool.before`);
@@ -44,7 +45,7 @@ a button for the same command.
 | `dictionaryFiles` | string | `.env,.env.local` | Comma-separated, workspace-relative `.env` files whose **values** become literal secrets. Read on activate and every 60 s. |
 | `watcherEnabled` | boolean | `true` | Poll the focused workspace's terminals while EN VIVO is on. |
 | `panicCommand` | string | `""` | Shell command run with your account on a panic. Empty runs nothing. |
-| `cleanLayout` | boolean | `true` | On EN VIVO, hide every project except the focused workspace's and rename the focused workspace. |
+| `cleanLayout` | boolean | `true` | On EN VIVO, hide every project except the focused workspace's (all projects if it has no project) and rename the focused workspace. |
 | `cleanLayoutName` | string | `▶ stream` | Temporary name for the focused workspace on EN VIVO. Empty: no rename. |
 | `obsEnabled` | boolean | `false` | Connect to OBS over obs-websocket. **Off by default: while it is off, no socket is opened.** |
 | `obsHost` | string | `127.0.0.1` | OBS WebSocket host, almost always this machine. |
@@ -103,7 +104,8 @@ The redactor recognizes:
   parse, no editor UI, and the focused project always stays visible. It hides only projects
   `project.list` reports as visible (projects you already hid are not touched and not snapshotted)
   and leaves the focused workspace renamed to `cleanLayoutName`. If the focused workspace has no
-  project, nothing is hidden rather than blanking the sidebar. It is applied once when EN VIVO
+  project (e.g. a folder workspace), every visible project is hidden so nothing leaks on stream
+  (Bots stays untouched: the plugin only has `project.setHidden`). It is applied once when EN VIVO
   turns on (and re-applied after a worker restart), not on every focus change.
 - **Clean layout and panic snapshots are separate**: the state keeps `layout` and `snapshot`
   independently so the panel can tell what the preventive layout changed from what a panic changed,
@@ -153,7 +155,8 @@ The redactor recognizes:
   refusal is advisory there. It also covers local terminals only, not SSH or WSL sessions.
 - Patterns are heuristics: a secret with an unexpected shape and not listed in a `.env` is not
   recognized. Conversely, a message that quotes a matching shape is redacted (fail-safe).
-- Hiding a project is view-only: its workspaces, terminals and agents keep running.
+- Hiding a project is view-only: its workspaces, terminals and agents keep running; with no
+  focused project, the Bots section stays visible because the plugin only has `project.setHidden`.
 - The clean layout snapshots the focused workspace and the visible projects at the moment EN VIVO
   turns on. Projects created or shown later, or a workspace focus change during EN VIVO, are not
   hidden/renamed automatically; toggling EN VIVO off restores only what the guard wrote.

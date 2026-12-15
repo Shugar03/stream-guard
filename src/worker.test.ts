@@ -288,6 +288,74 @@ test('clean layout on EN VIVO hides every other project, renames the focused wor
   await worker.deactivate()
 })
 
+test('clean layout on a folder workspace without projectId hides all projects and apagar restores', async () => {
+  const host = mockHost({
+    settings: { cleanLayout: true, cleanLayoutName: '▶ stream', watcherEnabled: false }
+  })
+  host.respond('workspace.readContext', {
+    ...cleanContext,
+    displayName: 'Orqui home',
+    workspaceId: 'ws-folder'
+  })
+  host.respond('workspace.list', {
+    workspaces: [
+      {
+        id: 'ws-folder',
+        kind: 'folder' as const,
+        name: 'Orqui home',
+        projectId: null,
+        path: '/work/home',
+        branch: null,
+        hostId: 'local'
+      },
+      { id: 'ws-2', kind: 'worktree' as const, name: 'otro', project: 'otro', projectId: 'p2', path: '/work/otro', branch: 'main', hostId: 'local' }
+    ],
+    truncated: false
+  })
+  host.respond('project.list', cleanProjects(['p2']))
+  host.respond('workspace.rename', { name: 'ok' })
+  const worker = await mountWorker(main, { host })
+
+  const on = await worker.request('guard.toggle', { enabled: true })
+  assert.deepEqual(host.callsOf('project.setHidden'), [
+    { projectId: 'p1', hostId: 'local', hidden: true },
+    { projectId: 'p3', hostId: 'local', hidden: true }
+  ])
+  assert.deepEqual(host.callsOf('workspace.rename'), [{ workspaceId: 'ws-folder', name: '▶ stream' }])
+  assert.deepEqual(on.layout, {
+    renames: [{ workspaceId: 'ws-folder', original: 'Orqui home', applied: '▶ stream' }],
+    hidden: [
+      { projectId: 'p1', hostId: 'local', name: 'app' },
+      { projectId: 'p3', hostId: 'local', name: 'notas' }
+    ]
+  })
+
+  host.respond('workspace.list', {
+    workspaces: [
+      {
+        id: 'ws-folder',
+        kind: 'folder' as const,
+        name: '▶ stream',
+        projectId: null,
+        path: '/work/home',
+        branch: null,
+        hostId: 'local'
+      }
+    ],
+    truncated: false
+  })
+  host.respond('project.list', cleanProjects(['p1', 'p2', 'p3']))
+  const off = await worker.request('guard.toggle', { enabled: false })
+  assert.equal(off.state, 'off')
+  assert.deepEqual(host.callsOf('workspace.rename').at(-1), { workspaceId: 'ws-folder', name: 'Orqui home' })
+  assert.deepEqual(host.callsOf('project.setHidden').slice(-2), [
+    { projectId: 'p1', hostId: 'local', hidden: false },
+    { projectId: 'p3', hostId: 'local', hidden: false }
+  ])
+  assert.deepEqual(off.layout, { renames: [], hidden: [] })
+  await worker.deactivate()
+})
+
 test('clean layout restore is conservative when the person renamed or showed something', async () => {
   const host = mockHost({
     settings: { cleanLayout: true, cleanLayoutName: '▶ stream', watcherEnabled: false }

@@ -466,7 +466,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   /**
    * Preventive clean layout when EN VIVO turns on: hide every project except the focused
-   * workspace's and give the focused workspace a clean, configurable name. Only the changes the
+   * workspace's (or every project when the focused workspace has no projectId, e.g. a folder
+   * workspace) and give the focused workspace a clean, configurable name. Only the changes the
    * guard makes are snapshotted, and projects the person already hid are left untouched.
    */
   async function applyCleanLayout(): Promise<string[]> {
@@ -488,29 +489,26 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
     if (projects) {
       const focusedProjectId = focused.projectId ?? null
-      // Without a focused project there is no "visible one": hide nothing rather than blank the sidebar.
-      if (focusedProjectId) {
-        for (const project of projects) {
-          if (project.id === focusedProjectId) continue
-          if (project.hidden === true) continue
-          if (state.layout.hidden.some((entry) => entry.projectId === project.id)) continue
-          try {
-            await orca.host.call('project.setHidden', {
-              projectId: project.id,
-              ...(project.hostId ? { hostId: project.hostId } : {}),
-              hidden: true
-            })
-          } catch (error) {
-            log(`project.setHidden failed: ${errorText(error)}`)
-            continue
-          }
-          state.layout.hidden.push({
+      for (const project of projects) {
+        if (focusedProjectId !== null && project.id === focusedProjectId) continue
+        if (project.hidden === true) continue
+        if (state.layout.hidden.some((entry) => entry.projectId === project.id)) continue
+        try {
+          await orca.host.call('project.setHidden', {
             projectId: project.id,
             ...(project.hostId ? { hostId: project.hostId } : {}),
-            ...(project.name ? { name: project.name } : {})
+            hidden: true
           })
-          actions.push('proyecto oculto')
+        } catch (error) {
+          log(`project.setHidden failed: ${errorText(error)}`)
+          continue
         }
+        state.layout.hidden.push({
+          projectId: project.id,
+          ...(project.hostId ? { hostId: project.hostId } : {}),
+          ...(project.name ? { name: project.name } : {})
+        })
+        actions.push('proyecto oculto')
       }
     }
 
