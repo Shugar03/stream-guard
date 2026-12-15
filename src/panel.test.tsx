@@ -16,7 +16,8 @@ function hostWithState(initial: GuardStatus) {
           enabled: next,
           state: next ? 'live' : 'off',
           locked: next ? current.locked : [],
-          hidden: next ? current.hidden : []
+          hidden: next ? current.hidden : [],
+          layout: next ? current.layout : { renames: [], hidden: [] }
         })
         return current
       },
@@ -37,6 +38,13 @@ test('draws the live state, its counters and the last redaction', async () => {
   assert.ok(view.find({ text: /aws-access-key-id/ }))
   assert.ok(view.find({ text: /zsh/ }))
   assert.ok(view.find({ text: /Workspace renombrado/ }))
+  // Clean layout and panic are shown apart, each with what it hid or renamed.
+  assert.ok(view.find({ label: 'Layout limpio (EN VIVO)' }))
+  assert.ok(view.find({ text: /app → ▶ stream/ }))
+  assert.ok(view.find({ text: /Proyecto oculto: otro-proyecto/ }))
+  assert.ok(view.find({ label: 'Bloqueado por una fuga (pánico)' }))
+  assert.ok(view.find({ text: /▶ stream → 🔒 bloqueado/ }))
+  assert.ok(view.find({ text: /Proyecto oculto: app/ }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
   await view.unmount()

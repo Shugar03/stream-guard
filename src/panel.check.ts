@@ -30,7 +30,8 @@ export default defineCheck({
       lastIncident: null,
       recent: [],
       locked: [],
-      hidden: []
+      hidden: [],
+      layout: { renames: [], hidden: [] }
     })
   ),
   'en-vivo': answered(guardStatus()),

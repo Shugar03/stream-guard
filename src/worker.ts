@@ -3,6 +3,8 @@
 //   hooks      redact text on its way to a terminal or an agent prompt, and refuse agent tool calls
 //              that would read a .env or print the environment while EN VIVO is on.
 //   watcher    reads the newest lines of the focused workspace's terminals and panics on a hit.
+//   layout     when EN VIVO turns on, hides every project except the focused workspace's and
+//              renames the focused workspace to a clean, configurable label.
 //   panic      notifies, paints the status bar red for 10 s, hides the project, locks the workspace
 //              name and runs the configured panic command. It never turns EN VIVO off.
 //
@@ -41,6 +43,7 @@ const PANIC_QUIET_MS = 10_000
 const PANIC_COMMAND_TIMEOUT_MS = 5_000
 
 const LOCKED_NAME = '🔒 bloqueado'
+const DEFAULT_CLEAN_NAME = '▶ stream'
 const DENY_MESSAGE = 'stream-guard: EN VIVO — comando bloqueado por posible secreto'
 const NOTIFICATION_TITLE = 'Stream Guard — posible fuga'
 const SAMPLE_LEAK = 'export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE'
@@ -50,12 +53,16 @@ const STATUS_OFF = { text: '○ apagado', tone: 'neutral' as const }
 const STATUS_LEAK = { text: '⛔ FUGA', tone: 'danger' as const }
 
 type RenameSnapshot = { workspaceId: string; original: string }
-type HiddenSnapshot = { projectId: string; hostId?: string }
+type HiddenSnapshot = { projectId: string; hostId?: string; name?: string }
+type LayoutRenameSnapshot = { workspaceId: string; original: string; applied: string }
 
 type Persisted = {
   enabled: boolean
   counters: { redactions: number; incidents: number }
+  /** What a panic changed: kept apart from the clean layout so both can be told apart and restored. */
   snapshot: { renames: RenameSnapshot[]; hidden: HiddenSnapshot[] }
+  /** What the preventive clean layout changed when EN VIVO turned on. */
+  layout: { renames: LayoutRenameSnapshot[]; hidden: HiddenSnapshot[] }
   incidents: Incident[]
 }
 
@@ -64,6 +71,8 @@ type Settings = {
   files: string[]
   watcherEnabled: boolean
   panicCommand: string
+  cleanLayout: boolean
+  cleanLayoutName: string
 }
 
 type WorkspaceRow = {
@@ -89,11 +98,19 @@ const DEFAULT_STATE: Persisted = {
   enabled: false,
   counters: { redactions: 0, incidents: 0 },
   snapshot: { renames: [], hidden: [] },
+  layout: { renames: [], hidden: [] },
   incidents: []
 }
 
 function emptySettings(): Settings {
-  return { rawFiles: '.env,.env.local', files: ['.env', '.env.local'], watcherEnabled: true, panicCommand: '' }
+  return {
+    rawFiles: '.env,.env.local',
+    files: ['.env', '.env.local'],
+    watcherEnabled: true,
+    panicCommand: '',
+    cleanLayout: true,
+    cleanLayoutName: DEFAULT_CLEAN_NAME
+  }
 }
 
 function asRecord(value: JsonValue | null | undefined): Record<string, JsonValue> {
@@ -112,6 +129,18 @@ function uniqueKinds(hits: { kind: string }[]): string[] {
   return [...new Set(hits.map((hit) => hit.kind))]
 }
 
+function reviveHidden(value: JsonValue | undefined): HiddenSnapshot[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((entry) => asRecord(entry as JsonValue))
+    .filter((entry) => typeof entry.projectId === 'string')
+    .map((entry) => ({
+      projectId: entry.projectId as string,
+      ...(typeof entry.hostId === 'string' ? { hostId: entry.hostId } : {}),
+      ...(typeof entry.name === 'string' ? { name: entry.name } : {})
+    }))
+}
+
 /** Normalizes whatever storage held: an old worker, a hand edit or a first run. */
 function reviveState(value: JsonValue | null): Persisted {
   const raw = asRecord(value)
@@ -123,13 +152,20 @@ function reviveState(value: JsonValue | null): Persisted {
         .filter((entry) => typeof entry.workspaceId === 'string' && typeof entry.original === 'string')
         .map((entry) => ({ workspaceId: entry.workspaceId as string, original: entry.original as string }))
     : []
-  const hidden = Array.isArray(snapshot.hidden)
-    ? snapshot.hidden
+  const layoutRaw = asRecord(raw.layout)
+  const layoutRenames = Array.isArray(layoutRaw.renames)
+    ? layoutRaw.renames
         .map((entry) => asRecord(entry as JsonValue))
-        .filter((entry) => typeof entry.projectId === 'string')
+        .filter(
+          (entry) =>
+            typeof entry.workspaceId === 'string' &&
+            typeof entry.original === 'string' &&
+            typeof entry.applied === 'string'
+        )
         .map((entry) => ({
-          projectId: entry.projectId as string,
-          ...(typeof entry.hostId === 'string' ? { hostId: entry.hostId } : {})
+          workspaceId: entry.workspaceId as string,
+          original: entry.original as string,
+          applied: entry.applied as string
         }))
     : []
   const incidents = Array.isArray(raw.incidents)
@@ -141,7 +177,8 @@ function reviveState(value: JsonValue | null): Persisted {
       redactions: typeof counters.redactions === 'number' ? counters.redactions : 0,
       incidents: typeof counters.incidents === 'number' ? counters.incidents : 0
     },
-    snapshot: { renames, hidden },
+    snapshot: { renames, hidden: reviveHidden(snapshot.hidden) },
+    layout: { renames: layoutRenames, hidden: reviveHidden(layoutRaw.hidden) },
     incidents: incidents.slice(0, 20)
   }
 }
@@ -193,10 +230,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       patterns: [...describePatterns(), { kind: 'dictionary', label: 'Literales de tus .env' }],
       locked: state.snapshot.renames.map((entry) => ({ ...entry })),
       hidden: state.snapshot.hidden.map((entry) => ({ ...entry })),
+      layout: {
+        renames: state.layout.renames.map((entry) => ({ ...entry })),
+        hidden: state.layout.hidden.map((entry) => ({ ...entry }))
+      },
       settings: {
         dictionaryFiles: settings.rawFiles,
         watcherEnabled: settings.watcherEnabled,
-        panicCommandConfigured: settings.panicCommand.length > 0
+        panicCommandConfigured: settings.panicCommand.length > 0,
+        cleanLayout: settings.cleanLayout,
+        cleanLayoutName: settings.cleanLayoutName
       },
       limits: {
         maxTerminals: MAX_TERMINALS,
@@ -249,7 +292,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       rawFiles,
       files: parseDictionaryFiles(rawFiles),
       watcherEnabled: asBoolean(raw.watcherEnabled, true),
-      panicCommand: asString(raw.panicCommand, '')
+      panicCommand: asString(raw.panicCommand, ''),
+      cleanLayout: asBoolean(raw.cleanLayout, true),
+      cleanLayoutName: asString(raw.cleanLayoutName, DEFAULT_CLEAN_NAME)
     }
   }
 
@@ -357,7 +402,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   async function hideProject(projectId: string, hostId: string | null): Promise<boolean> {
     if (state.snapshot.hidden.some((entry) => entry.projectId === projectId)) return false
-    let projects: { id: string; hidden?: boolean }[] = []
+    let projects: { id: string; name?: string; hidden?: boolean }[] = []
     try {
       projects = (await orca.host.call('project.list', {})).projects
     } catch (error) {
@@ -375,8 +420,78 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       log(`project.setHidden failed: ${errorText(error)}`)
       return false
     }
-    state.snapshot.hidden.push({ projectId, ...(hostId ? { hostId } : {}) })
+    state.snapshot.hidden.push({
+      projectId,
+      ...(hostId ? { hostId } : {}),
+      ...(row?.name ? { name: row.name } : {})
+    })
     return true
+  }
+
+  /**
+   * Preventive clean layout when EN VIVO turns on: hide every project except the focused
+   * workspace's and give the focused workspace a clean, configurable name. Only the changes the
+   * guard makes are snapshotted, and projects the person already hid are left untouched.
+   */
+  async function applyCleanLayout(): Promise<string[]> {
+    const actions: string[] = []
+    if (!settings.cleanLayout) return actions
+    const context = await readContext()
+    const focusedId = context?.workspaceId
+    if (!focusedId) return actions
+    const workspaces = await listWorkspaces()
+    if (!workspaces) return actions
+    const focused = workspaces.find((workspace) => workspace.id === focusedId)
+    if (!focused) return actions
+
+    let projects: { id: string; name: string; hostId: string | null; hidden?: boolean }[] | null = null
+    try {
+      projects = (await orca.host.call('project.list', {})).projects
+    } catch (error) {
+      log(`project.list failed: ${errorText(error)}`)
+    }
+    if (projects) {
+      const focusedProjectId = focused.projectId ?? null
+      // Without a focused project there is no "visible one": hide nothing rather than blank the sidebar.
+      if (focusedProjectId) {
+        for (const project of projects) {
+          if (project.id === focusedProjectId) continue
+          if (project.hidden === true) continue
+          if (state.layout.hidden.some((entry) => entry.projectId === project.id)) continue
+          try {
+            await orca.host.call('project.setHidden', {
+              projectId: project.id,
+              ...(project.hostId ? { hostId: project.hostId } : {}),
+              hidden: true
+            })
+          } catch (error) {
+            log(`project.setHidden failed: ${errorText(error)}`)
+            continue
+          }
+          state.layout.hidden.push({
+            projectId: project.id,
+            ...(project.hostId ? { hostId: project.hostId } : {}),
+            ...(project.name ? { name: project.name } : {})
+          })
+          actions.push('proyecto oculto')
+        }
+      }
+    }
+
+    const label = settings.cleanLayoutName.trim()
+    const alreadyRenamed = state.layout.renames.some((entry) => entry.workspaceId === focused.id)
+    if (label.length > 0 && !alreadyRenamed && focused.name !== label) {
+      try {
+        await orca.host.call('workspace.rename', { workspaceId: focused.id, name: label })
+        state.layout.renames.push({ workspaceId: focused.id, original: focused.name, applied: label })
+        actions.push('workspace renombrado')
+      } catch (error) {
+        log(`workspace.rename failed: ${errorText(error)}`)
+      }
+    }
+
+    if (actions.length > 0) await persist()
+    return actions
   }
 
   function runPanicCommand(command: string): Promise<boolean> {
@@ -538,11 +653,32 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     session.seen.clear()
   }
 
-  /** Re-applies the lock after a worker restart, without touching what the person changed. */
+  /** Re-applies the clean layout and the panic lock after a worker restart, without touching what the person changed. */
   async function reapply(): Promise<void> {
     if (!state.enabled) return
     const workspaces = await listWorkspaces()
     if (workspaces) {
+      // Clean layout names first: a panic lock may sit on top of the clean label.
+      for (const entry of [...state.layout.renames]) {
+        const row = workspaces.find((workspace) => workspace.id === entry.workspaceId)
+        if (!row) {
+          state.layout.renames = state.layout.renames.filter((item) => item !== entry)
+          continue
+        }
+        if (row.name === entry.applied) continue
+        if (row.name !== entry.original) {
+          // The person renamed it while the worker was down: their name wins.
+          state.layout.renames = state.layout.renames.filter((item) => item !== entry)
+          continue
+        }
+        try {
+          await orca.host.call('workspace.rename', { workspaceId: entry.workspaceId, name: entry.applied })
+          row.name = entry.applied
+          log('re-applied a clean layout name')
+        } catch (error) {
+          log(`re-apply layout rename failed: ${errorText(error)}`)
+        }
+      }
       for (const entry of [...state.snapshot.renames]) {
         const row = workspaces.find((workspace) => workspace.id === entry.workspaceId)
         if (!row) {
@@ -557,10 +693,22 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         }
         try {
           await orca.host.call('workspace.rename', { workspaceId: entry.workspaceId, name: LOCKED_NAME })
+          row.name = LOCKED_NAME
           log('re-applied a locked workspace name')
         } catch (error) {
           log(`re-apply rename failed: ${errorText(error)}`)
         }
+      }
+    }
+    for (const entry of state.layout.hidden) {
+      try {
+        await orca.host.call('project.setHidden', {
+          projectId: entry.projectId,
+          ...(entry.hostId ? { hostId: entry.hostId } : {}),
+          hidden: true
+        })
+      } catch (error) {
+        log(`re-apply layout hide failed: ${errorText(error)}`)
       }
     }
     for (const entry of state.snapshot.hidden) {
@@ -577,22 +725,42 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     await persist()
   }
 
-  /** Undoes what a panic changed, and only that. */
+  /**
+   * Undoes what the clean layout and a panic changed, and only that: a name is restored only while
+   * it is still the clean label or 🔒 bloqueado, and a project is shown again only while it is
+   * hidden. A panic lock applied over the clean label restores straight to the original name.
+   */
   async function restore(): Promise<void> {
     const workspaces = await listWorkspaces()
     if (workspaces) {
-      for (const entry of [...state.snapshot.renames]) {
-        const row = workspaces.find((workspace) => workspace.id === entry.workspaceId)
-        if (row && row.name === LOCKED_NAME) {
+      const layoutByWorkspace = new Map(state.layout.renames.map((entry) => [entry.workspaceId, entry]))
+      const panicByWorkspace = new Map(state.snapshot.renames.map((entry) => [entry.workspaceId, entry]))
+      const ids = new Set([...layoutByWorkspace.keys(), ...panicByWorkspace.keys()])
+      for (const workspaceId of ids) {
+        const row = workspaces.find((workspace) => workspace.id === workspaceId)
+        const layoutEntry = layoutByWorkspace.get(workspaceId)
+        const panicEntry = panicByWorkspace.get(workspaceId)
+        let target: string | null = null
+        if (row) {
+          if (panicEntry && row.name === LOCKED_NAME) {
+            target = panicEntry.original
+            // The panic recorded the clean label as original: keep unwinding to the true name.
+            if (layoutEntry && layoutEntry.applied === target) target = layoutEntry.original
+          } else if (layoutEntry && row.name === layoutEntry.applied) {
+            target = layoutEntry.original
+          }
+        }
+        if (row && target !== null && target !== row.name) {
           try {
-            await orca.host.call('workspace.rename', { workspaceId: entry.workspaceId, name: entry.original })
+            await orca.host.call('workspace.rename', { workspaceId, name: target })
             log('restored a workspace name')
           } catch (error) {
             log(`restore rename failed: ${errorText(error)}`)
             continue
           }
         }
-        state.snapshot.renames = state.snapshot.renames.filter((item) => item !== entry)
+        state.layout.renames = state.layout.renames.filter((entry) => entry.workspaceId !== workspaceId)
+        state.snapshot.renames = state.snapshot.renames.filter((entry) => entry.workspaceId !== workspaceId)
       }
     }
     let projects: { id: string; hidden?: boolean }[] | null = null
@@ -602,13 +770,27 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       log(`project.list failed: ${errorText(error)}`)
     }
     if (projects) {
-      for (const entry of [...state.snapshot.hidden]) {
-        const row = projects.find((project) => project.id === entry.projectId)
+      const hiddenByProject = new Map<string, { layout: boolean; panic: boolean }>()
+      for (const entry of state.layout.hidden) {
+        const flag = hiddenByProject.get(entry.projectId) ?? { layout: false, panic: false }
+        flag.layout = true
+        hiddenByProject.set(entry.projectId, flag)
+      }
+      for (const entry of state.snapshot.hidden) {
+        const flag = hiddenByProject.get(entry.projectId) ?? { layout: false, panic: false }
+        flag.panic = true
+        hiddenByProject.set(entry.projectId, flag)
+      }
+      for (const [projectId, flag] of hiddenByProject) {
+        const row = projects.find((project) => project.id === projectId)
         if (row && row.hidden === true) {
+          const entry =
+            state.layout.hidden.find((item) => item.projectId === projectId) ??
+            state.snapshot.hidden.find((item) => item.projectId === projectId)
           try {
             await orca.host.call('project.setHidden', {
-              projectId: entry.projectId,
-              ...(entry.hostId ? { hostId: entry.hostId } : {}),
+              projectId,
+              ...(entry?.hostId ? { hostId: entry.hostId } : {}),
               hidden: false
             })
             log('restored a hidden project')
@@ -617,7 +799,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
             continue
           }
         }
-        state.snapshot.hidden = state.snapshot.hidden.filter((item) => item !== entry)
+        if (flag.layout) {
+          state.layout.hidden = state.layout.hidden.filter((item) => item.projectId !== projectId)
+        }
+        if (flag.panic) {
+          state.snapshot.hidden = state.snapshot.hidden.filter((item) => item.projectId !== projectId)
+        }
       }
     }
     await persist()
@@ -634,6 +821,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         await refreshDictionary()
         if (settings.watcherEnabled) startWatcher()
         await reapply()
+        await applyCleanLayout()
       } else {
         stopWatcher()
         await restore()

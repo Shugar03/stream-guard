@@ -48,11 +48,18 @@ export type GuardStatus = {
   patterns: PatternInfo[]
   /** What the guard holds from its last panic: workspaces it locked, projects it hid. */
   locked: { workspaceId: string; original: string }[]
-  hidden: { projectId: string; hostId?: string }[]
+  hidden: { projectId: string; hostId?: string; name?: string }[]
+  /** What the preventive clean layout changed when EN VIVO turned on, kept apart from the panic. */
+  layout: {
+    renames: { workspaceId: string; original: string; applied: string }[]
+    hidden: { projectId: string; hostId?: string; name?: string }[]
+  }
   settings: {
     dictionaryFiles: string
     watcherEnabled: boolean
     panicCommandConfigured: boolean
+    cleanLayout: boolean
+    cleanLayoutName: string
   }
   /** The plugin's own limits, so the panel never has to hard-code them. */
   limits: {

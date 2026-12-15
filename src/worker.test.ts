@@ -157,9 +157,13 @@ test('the watcher panics on a leak, locks the workspace, and restores on apagar'
   assert.equal(afterPanic.state, 'leak')
   assert.equal(afterPanic.incidents, 1)
   assert.deepEqual(afterPanic.locked, [{ workspaceId: 'ws-1', original: 'app' }])
-  assert.deepEqual(afterPanic.hidden, [{ projectId: 'project-1', hostId: 'local' }])
+  assert.deepEqual(afterPanic.hidden, [{ projectId: 'project-1', hostId: 'local', name: 'app' }])
   assert.equal(host.callsOf('notifications.show').length, 1)
-  assert.deepEqual(host.callsOf('workspace.rename'), [{ workspaceId: 'ws-1', name: LOCKED }])
+  // Clean layout renames on EN VIVO first; the panic then locks the workspace on top.
+  assert.deepEqual(host.callsOf('workspace.rename'), [
+    { workspaceId: 'ws-1', name: '▶ stream' },
+    { workspaceId: 'ws-1', name: LOCKED }
+  ])
   assert.deepEqual(host.callsOf('project.setHidden'), [
     { projectId: 'project-1', hostId: 'local', hidden: true }
   ])
@@ -207,8 +211,241 @@ test('a worker restart re-applies the lock while the name is still the guarded o
   await worker.deactivate()
 })
 
+const cleanContext = {
+  workspaceId: 'ws-1',
+  branch: 'main',
+  displayName: 'app',
+  terminals: []
+}
+
+const cleanWorkspaces = (focusedName = 'app') => ({
+  workspaces: [
+    { ...workspaceRow('/work/app', focusedName), project: 'app', projectId: 'p1' },
+    { id: 'ws-2', kind: 'worktree' as const, name: 'otro', project: 'otro', projectId: 'p2', path: '/work/otro', branch: 'main', hostId: 'local' },
+    { id: 'ws-3', kind: 'worktree' as const, name: 'notas', project: 'notas', projectId: 'p3', path: '/work/notas', branch: 'main', hostId: 'local' }
+  ],
+  truncated: false
+})
+
+const cleanProjects = (hidden: string[] = []) => ({
+  projects: [
+    { id: 'p1', name: 'app', kind: 'git' as const, hostId: 'local', path: '/work/app', hidden: hidden.includes('p1') },
+    { id: 'p2', name: 'otro', kind: 'git' as const, hostId: 'local', path: '/work/otro', hidden: hidden.includes('p2') },
+    { id: 'p3', name: 'notas', kind: 'folder' as const, hostId: 'local', path: '/work/notas', hidden: hidden.includes('p3') }
+  ],
+  truncated: false
+})
+
+test('clean layout on EN VIVO hides every other project, renames the focused workspace, and apagar restores', async () => {
+  const host = mockHost({
+    settings: { cleanLayout: true, cleanLayoutName: '▶ stream', watcherEnabled: false }
+  })
+  host.respond('workspace.readContext', cleanContext)
+  host.respond('workspace.list', cleanWorkspaces())
+  host.respond('project.list', cleanProjects())
+  host.respond('workspace.rename', { name: 'ok' })
+  const worker = await mountWorker(main, { host })
+
+  const on = await worker.request('guard.toggle', { enabled: true })
+  assert.deepEqual(host.callsOf('project.setHidden'), [
+    { projectId: 'p2', hostId: 'local', hidden: true },
+    { projectId: 'p3', hostId: 'local', hidden: true }
+  ])
+  assert.deepEqual(host.callsOf('workspace.rename'), [{ workspaceId: 'ws-1', name: '▶ stream' }])
+  assert.deepEqual(on.layout, {
+    renames: [{ workspaceId: 'ws-1', original: 'app', applied: '▶ stream' }],
+    hidden: [
+      { projectId: 'p2', hostId: 'local', name: 'otro' },
+      { projectId: 'p3', hostId: 'local', name: 'notas' }
+    ]
+  })
+  assert.deepEqual(on.locked, [])
+  assert.deepEqual(on.hidden, [])
+
+  // A project hidden before EN VIVO stays untouched and out of the snapshot.
+  host.respond('project.list', {
+    projects: [
+      ...cleanProjects(['p2', 'p3']).projects,
+      { id: 'p4', name: 'ya-oculto', kind: 'git' as const, hostId: 'local', path: '/work/p4', hidden: true }
+    ],
+    truncated: false
+  })
+  host.respond('workspace.list', cleanWorkspaces('▶ stream'))
+  const off = await worker.request('guard.toggle', { enabled: false })
+
+  assert.equal(off.state, 'off')
+  assert.deepEqual(host.callsOf('workspace.rename').at(-1), { workspaceId: 'ws-1', name: 'app' })
+  assert.deepEqual(
+    host.callsOf('project.setHidden').slice(-2),
+    [
+      { projectId: 'p2', hostId: 'local', hidden: false },
+      { projectId: 'p3', hostId: 'local', hidden: false }
+    ]
+  )
+  assert.deepEqual(off.layout, { renames: [], hidden: [] })
+  assert.deepEqual(off.locked, [])
+  assert.deepEqual(off.hidden, [])
+  await worker.deactivate()
+})
+
+test('clean layout restore is conservative when the person renamed or showed something', async () => {
+  const host = mockHost({
+    settings: { cleanLayout: true, cleanLayoutName: '▶ stream', watcherEnabled: false }
+  })
+  host.respond('workspace.readContext', cleanContext)
+  host.respond('workspace.list', cleanWorkspaces())
+  host.respond('project.list', cleanProjects())
+  host.respond('workspace.rename', { name: 'ok' })
+  const worker = await mountWorker(main, { host })
+  await worker.request('guard.toggle', { enabled: true })
+  assert.equal(host.callsOf('workspace.rename').length, 1)
+  assert.equal(host.callsOf('project.setHidden').length, 2)
+
+  // The person renamed the workspace and showed one project again while EN VIVO was on.
+  host.respond('workspace.list', cleanWorkspaces('mi charla'))
+  host.respond('project.list', cleanProjects(['p3']))
+  const off = await worker.request('guard.toggle', { enabled: false })
+
+  assert.equal(host.callsOf('workspace.rename').length, 1)
+  assert.deepEqual(host.callsOf('project.setHidden').at(-1), {
+    projectId: 'p3',
+    hostId: 'local',
+    hidden: false
+  })
+  assert.equal(
+    host
+      .callsOf('project.setHidden')
+      .filter((call) => (call as { projectId: string }).projectId === 'p2').length,
+    1
+  )
+  assert.deepEqual(off.layout, { renames: [], hidden: [] })
+  await worker.deactivate()
+})
+
+test('a panic during clean layout locks the clean name and apagar unwinds both', async () => {
+  const host = mockHost({
+    settings: { cleanLayout: true, cleanLayoutName: '▶ stream', watcherEnabled: true }
+  })
+  host.respond('workspace.readContext', cleanContext)
+  host.respond('workspace.list', cleanWorkspaces())
+  host.respond('project.list', cleanProjects())
+  host.respond('workspace.rename', { name: 'ok' })
+  host.respond('terminal.read', {
+    lines: ['$ export KEY=AKIAIOSFODNN7EXAMPLE', 'ok'],
+    truncated: false
+  })
+  const worker = await mountWorker(main, { host })
+  await worker.request('guard.toggle', { enabled: true })
+  assert.equal(host.callsOf('workspace.rename').length, 1)
+
+  host.respond('workspace.list', cleanWorkspaces('▶ stream'))
+  host.respond('project.list', cleanProjects(['p2', 'p3']))
+  host.respond('workspace.readContext', {
+    ...cleanContext,
+    terminals: [{ id: 'term-1', title: 'zsh' }]
+  })
+  const leak = await worker.request('guard.scan')
+  assert.deepEqual(leak, { terminals: 1, hits: 1 })
+  const afterPanic = await worker.request('guard.status')
+  assert.equal(afterPanic.state, 'leak')
+  assert.deepEqual(afterPanic.locked, [{ workspaceId: 'ws-1', original: '▶ stream' }])
+  assert.deepEqual(afterPanic.hidden, [{ projectId: 'p1', hostId: 'local', name: 'app' }])
+  assert.deepEqual(afterPanic.layout.renames, [
+    { workspaceId: 'ws-1', original: 'app', applied: '▶ stream' }
+  ])
+  assert.deepEqual(afterPanic.layout.hidden, [
+    { projectId: 'p2', hostId: 'local', name: 'otro' },
+    { projectId: 'p3', hostId: 'local', name: 'notas' }
+  ])
+  assert.deepEqual(host.callsOf('workspace.rename').at(-1), { workspaceId: 'ws-1', name: LOCKED })
+  assert.deepEqual(host.callsOf('project.setHidden').at(-1), {
+    projectId: 'p1',
+    hostId: 'local',
+    hidden: true
+  })
+
+  host.respond('workspace.list', cleanWorkspaces(LOCKED))
+  host.respond('project.list', cleanProjects(['p1', 'p2', 'p3']))
+  const off = await worker.request('guard.toggle', { enabled: false })
+  assert.equal(off.state, 'off')
+  assert.deepEqual(host.callsOf('workspace.rename').at(-1), { workspaceId: 'ws-1', name: 'app' })
+  const restoreShows = host
+    .callsOf('project.setHidden')
+    .filter((call) => (call as { hidden: boolean }).hidden === false)
+  assert.deepEqual(
+    new Set(restoreShows.map((call) => (call as { projectId: string }).projectId)),
+    new Set(['p1', 'p2', 'p3'])
+  )
+  assert.deepEqual(off.layout, { renames: [], hidden: [] })
+  assert.deepEqual(off.locked, [])
+  assert.deepEqual(off.hidden, [])
+  await worker.deactivate()
+})
+
+test('clean layout label is configurable and can be disabled in settings', async () => {
+  const custom = mockHost({
+    settings: { cleanLayout: true, cleanLayoutName: '🎥 vivo', watcherEnabled: false }
+  })
+  custom.respond('workspace.readContext', cleanContext)
+  custom.respond('workspace.list', cleanWorkspaces())
+  custom.respond('project.list', cleanProjects())
+  custom.respond('workspace.rename', { name: 'ok' })
+  const customWorker = await mountWorker(main, { host: custom })
+  const customStatus = await customWorker.request('guard.toggle', { enabled: true })
+  assert.deepEqual(custom.callsOf('workspace.rename'), [{ workspaceId: 'ws-1', name: '🎥 vivo' }])
+  assert.deepEqual(customStatus.layout.renames, [
+    { workspaceId: 'ws-1', original: 'app', applied: '🎥 vivo' }
+  ])
+  assert.equal(customStatus.settings.cleanLayoutName, '🎥 vivo')
+  await customWorker.deactivate()
+
+  const disabled = mockHost({
+    settings: { cleanLayout: false, cleanLayoutName: '▶ stream', watcherEnabled: false }
+  })
+  disabled.respond('workspace.readContext', cleanContext)
+  disabled.respond('workspace.list', cleanWorkspaces())
+  disabled.respond('project.list', cleanProjects())
+  const disabledWorker = await mountWorker(main, { host: disabled })
+  const disabledStatus = await disabledWorker.request('guard.toggle', { enabled: true })
+  assert.equal(disabled.callsOf('workspace.rename').length, 0)
+  assert.equal(disabled.callsOf('project.setHidden').length, 0)
+  assert.deepEqual(disabledStatus.layout, { renames: [], hidden: [] })
+  assert.equal(disabledStatus.settings.cleanLayout, false)
+  await disabledWorker.deactivate()
+})
+
+test('a worker restart re-applies the clean layout from storage', async () => {
+  const host = mockHost({
+    settings: { cleanLayout: true, cleanLayoutName: '▶ stream', watcherEnabled: false },
+    storage: {
+      state: {
+        enabled: true,
+        counters: { redactions: 0, incidents: 0 },
+        snapshot: { renames: [], hidden: [] },
+        layout: {
+          renames: [{ workspaceId: 'ws-1', original: 'app', applied: '▶ stream' }],
+          hidden: [{ projectId: 'p2', hostId: 'local', name: 'otro' }]
+        },
+        incidents: []
+      }
+    }
+  })
+  host.respond('workspace.list', cleanWorkspaces())
+  host.respond('workspace.rename', { name: 'ok' })
+  const worker = await mountWorker(main, { host })
+  const status = await worker.request('guard.status')
+  assert.deepEqual(host.callsOf('workspace.rename'), [{ workspaceId: 'ws-1', name: '▶ stream' }])
+  assert.deepEqual(host.callsOf('project.setHidden'), [
+    { projectId: 'p2', hostId: 'local', hidden: true }
+  ])
+  assert.deepEqual(status.layout.renames, [
+    { workspaceId: 'ws-1', original: 'app', applied: '▶ stream' }
+  ])
+  await worker.deactivate()
+})
+
 test('the self-test proves detection without touching the workspace when asked', async () => {
-  const host = mockHost()
+  const host = mockHost({ settings: { cleanLayout: false } })
   host.respond('workspace.readContext', context)
   host.respond('workspace.list', { workspaces: [workspaceRow()], truncated: false })
   const worker = await mountWorker(main, { host })

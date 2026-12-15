@@ -94,6 +94,21 @@
         "description": "Comando de shell que se ejecuta cuando stream-guard detecta una fuga. Vacío: no se ejecuta nada. Se ejecuta con tu usuario; úsalo solo si sabes lo que hace.",
         "type": "string",
         "default": ""
+      },
+      {
+        "key": "cleanLayout",
+        "title": "Layout limpio al poner EN VIVO",
+        "description": "Al activar EN VIVO, oculta del sidebar todos los proyectos excepto el del workspace enfocado y renombra ese workspace. Apagar EN VIVO restaura solo lo que stream-guard cambió.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "cleanLayoutName",
+        "title": "Nombre del workspace enfocado en EN VIVO",
+        "description": "Nombre temporal que stream-guard le pone al workspace enfocado al activar EN VIVO. Vacío: no lo renombra.",
+        "type": "string",
+        "default": "▶ stream",
+        "placeholder": "▶ stream"
       }
     ]
   },

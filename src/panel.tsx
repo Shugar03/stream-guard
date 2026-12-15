@@ -205,13 +205,50 @@ export default function Panel() {
             {
               label: 'Comando de pánico',
               value: value.settings.panicCommandConfigured ? 'configurado' : 'sin configurar'
+            },
+            {
+              label: 'Layout limpio',
+              value: value.settings.cleanLayout
+                ? `enfocado → ${value.settings.cleanLayoutName.trim() || 'sin renombrar'}`
+                : 'desactivado en ajustes'
             }
           ]}
         />
       </Card>
 
+      {live || value.layout.renames.length > 0 || value.layout.hidden.length > 0 ? (
+        <Card title="Layout limpio (EN VIVO)">
+          {!value.settings.cleanLayout ? (
+            <Text muted size="xs">
+              Desactivado en ajustes: EN VIVO no oculta proyectos ni renombra el workspace enfocado.
+            </Text>
+          ) : value.layout.renames.length === 0 && value.layout.hidden.length === 0 ? (
+            <Text muted size="xs">
+              Sin cambios de layout: no hay otros proyectos para ocultar ni workspace que renombrar.
+            </Text>
+          ) : (
+            <Stack gap="xs">
+              {value.layout.renames.map((entry) => (
+                <Text key={entry.workspaceId} size="xs">
+                  Workspace renombrado: {entry.original} → {entry.applied}
+                </Text>
+              ))}
+              {value.layout.hidden.map((entry) => (
+                <Text key={entry.projectId} size="xs">
+                  Proyecto oculto: {entry.name ?? entry.projectId}
+                </Text>
+              ))}
+              <Text muted size="xs">
+                Preventivo: se aplicó al prender EN VIVO. Apagar EN VIVO restaura solo lo que
+                stream-guard cambió, salvo lo que hayas editado después.
+              </Text>
+            </Stack>
+          )}
+        </Card>
+      ) : null}
+
       {value.locked.length === 0 && value.hidden.length === 0 ? null : (
-        <Card title="Bloqueado por una fuga">
+        <Card title="Bloqueado por una fuga (pánico)">
           <Stack gap="xs">
             {value.locked.map((entry) => (
               <Text key={entry.workspaceId} size="xs">
@@ -220,12 +257,12 @@ export default function Panel() {
             ))}
             {value.hidden.map((entry) => (
               <Text key={entry.projectId} size="xs">
-                Proyecto oculto: {entry.projectId}
+                Proyecto oculto: {entry.name ?? entry.projectId}
               </Text>
             ))}
             <Text muted size="xs">
-              Apagar EN VIVO restaura lo que stream-guard cambió, salvo lo que hayas editado
-              después.
+              Reactivo: se aplicó al detectar una fuga. Apagar EN VIVO restaura lo que stream-guard
+              cambió, salvo lo que hayas editado después.
             </Text>
           </Stack>
         </Card>
@@ -286,8 +323,8 @@ export default function Panel() {
 
       <Stack gap="xs">
         <Text muted size="xs">
-          Atajo: Mod+Shift+U alterna EN VIVO. Apagar no cancela la redacción de los hooks: los
-          secretos se siguen tapando, solo se detiene la vigilancia y el bloqueo.
+          Atajo: Mod+Shift+U alterna EN VIVO. Apagar restaura el layout limpio y el bloqueo de
+          pánico, pero no cancela la redacción de los hooks: los secretos se siguen tapando.
         </Text>
         <Text muted size="xs">
           Lo tipeado a mano no pasa por hooks: el watcher lo ve hasta {seconds(value.limits.tickMs)} s después,

@@ -29,9 +29,19 @@ export function guardStatus(overrides: Partial<GuardStatus> = {}): GuardStatus {
       { kind: 'aws-access-key-id', label: 'AWS access key id (AKIA…)' },
       { kind: 'dictionary', label: 'Literales de tus .env' }
     ],
-    locked: [{ workspaceId: 'ws-1', original: 'app' }],
-    hidden: [{ projectId: 'project-1', hostId: 'local' }],
-    settings: { dictionaryFiles: '.env,.env.local', watcherEnabled: true, panicCommandConfigured: false },
+    locked: [{ workspaceId: 'ws-1', original: '▶ stream' }],
+    hidden: [{ projectId: 'project-1', hostId: 'local', name: 'app' }],
+    layout: {
+      renames: [{ workspaceId: 'ws-1', original: 'app', applied: '▶ stream' }],
+      hidden: [{ projectId: 'project-2', hostId: 'local', name: 'otro-proyecto' }]
+    },
+    settings: {
+      dictionaryFiles: '.env,.env.local',
+      watcherEnabled: true,
+      panicCommandConfigured: false,
+      cleanLayout: true,
+      cleanLayoutName: '▶ stream'
+    },
     limits: { maxTerminals: 5, maxLines: 200, tickMs: 1_500, dictionaryTtlMs: 60_000 },
     ...overrides
   }
