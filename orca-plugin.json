@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "stream-guard",
   "name": "Stream Guard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "EN VIVO mode for Orca: redacts secrets before they reach a terminal or an agent, watches terminal output, and locks the app down on a leak.",
   "engines": {
     "orca": ">=1.4.259"
@@ -180,13 +180,30 @@
     ]
   },
   "capabilities": [
-    { "kind": "workspace:read" },
-    { "kind": "workspace:write" },
-    { "kind": "terminal:read" },
-    { "kind": "terminal:send" },
-    { "kind": "notifications:show" },
-    { "kind": "storage:own" },
-    { "kind": "settings:own" },
-    { "kind": "agent:read" }
-  ]
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "agent:read"
+    }
+  ],
+  "license": "MIT"
 }
